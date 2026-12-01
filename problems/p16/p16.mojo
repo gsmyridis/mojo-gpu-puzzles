@@ -43,7 +43,13 @@ def naive_matmul[
 ) where (Engine.element_size == 1):
     var row = block_dim.y * block_idx.y + thread_idx.y
     var col = block_dim.x * block_idx.x + thread_idx.x
-    # FILL ME IN (roughly 6 lines)
+
+    if row < SIZE and col < SIZE:
+        var result: output.ElementType = 0.0
+        comptime for i in range(SIZE):
+            result += a[row, i] * b[i, col]
+
+        output[row, col] = result
 
 
 # ANCHOR_END: naive_matmul
@@ -64,7 +70,25 @@ def single_block_matmul[
     var col = block_dim.x * block_idx.x + thread_idx.x
     var local_row = thread_idx.y
     var local_col = thread_idx.x
-    # FILL ME IN (roughly 12 lines)
+
+    var shared_a = stack_allocation[dtype, address_space= .shared](layout)
+    var shared_b = stack_allocation[dtype, address_space= .shared](layout)
+
+    if row < SIZE and col < SIZE:
+        shared_a[local_row, local_col] = rebind[Scalar[dtype]](
+            a[local_row, local_col]
+        )
+        shared_b[local_row, local_col] = rebind[Scalar[dtype]](
+            b[local_row, local_col]
+        )
+
+        barrier()
+
+        var acc: output.ElementType = 0.0
+        comptime for i in range(SIZE):
+            acc += shared_a[local_row, i] * shared_b[i, local_col]
+
+        output[local_row, local_col] = acc
 
 
 # ANCHOR_END: single_block_matmul
@@ -92,11 +116,35 @@ def matmul_tiled[
         mut=False, dtype, LayoutTiledType, ImmutAnyOrigin, Engine=Engine
     ],
 ) where (Engine.element_size == 1):
+    # The matrix size is 9 x 9 and it is further separated in
+    # 9 tiles of 3 x 3.
     var local_row = thread_idx.y
     var local_col = thread_idx.x
+
     var tiled_row = block_idx.y * TPB + local_row
     var tiled_col = block_idx.x * TPB + local_col
-    # FILL ME IN (roughly 20 lines)
+
+    # Declare the shared memory.
+    # Each tile is 3 x 3
+    comptime tile_layout = row_major[TPB, TPB]()
+    var shared_tile_a = stack_allocation[dtype, address_space=.shared](tile_layout)
+    var shared_tile_b = stack_allocation[dtype, address_space=.shared](tile_layout)
+
+    var acc: output.ElementType = 0
+    for tile_i in range(3):
+        shared_tile_a[local_row, local_col] = rebind[Scalar[dtype]](
+            a[tiled_row, tile_i * TPB + local_col]
+        )
+        shared_tile_b[local_row, local_col] = rebind[Scalar[dtype]](
+            b[tile_i * TPB + local_row, tiled_col]
+        )
+        barrier()
+
+        comptime for i in range(TPB):
+            acc += shared_tile_a[local_row, i] * shared_tile_b[i, local_col]
+        barrier()
+
+    output[tiled_row, tiled_col] = acc
 
 
 # ANCHOR_END: matmul_tiled
